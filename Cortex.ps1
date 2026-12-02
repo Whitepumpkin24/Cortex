@@ -14,7 +14,7 @@
 
     Layout of this file
          1. Configuration       constants, theme, runtime state
-         2. Native helper       killable child-process runner (C#)
+         2. Native helpers      taskbar identity and killable child-process runner (C#)
          3. Core services       logging, validation, formatting
          4. Data providers      read-only system queries (no UI)
          5. UI definition       XAML template and window loader
@@ -24,7 +24,8 @@
                                 drive health status, proxy
          9. Diagnostics engine  run / stop tests and custom commands
         10. Event wiring        connect controls to actions
-        11. Entry point
+        11. Application updates
+        12. Entry point
 #>
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -45,6 +46,11 @@ $Script:Config = @{
     DiskCritPct     = 90
     HostnamePattern = '^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$'
 }
+
+$Script:AppVersion = [version]'1.2.2'
+$Script:AppUserModelId = 'Whitepumpkin24.Cortex'
+$Script:AppRoot = $PSScriptRoot
+$Script:PendingInstaller = $null
 
 # Colors are injected into the XAML template as %Name% tokens.
 $Script:Theme = @{
@@ -99,7 +105,23 @@ $Script:AdapterView  = @{ Box = $null; BtnConnected = $null; BtnAll = $null }
 #endregion
 
 
-#region 2. Native helper: killable child-process runner -------------------------------
+#region 2. Native helpers: taskbar identity and child-process runner -------------------
+
+function Initialize-TaskbarIdentity {
+    try {
+        if (-not ('CortexTaskbarIdentity' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class CortexTaskbarIdentity {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+}
+'@ -ErrorAction Stop
+        }
+        $result = [CortexTaskbarIdentity]::SetCurrentProcessExplicitAppUserModelID($Script:AppUserModelId)
+        if ($result -ne 0) { [Runtime.InteropServices.Marshal]::ThrowExceptionForHR($result) }
+    } catch { Write-Warning "Cortex taskbar identity could not be set: $($_.Exception.Message)" }
+}
 
 $Script:ProcRunnerSource = @'
 using System;
@@ -315,6 +337,142 @@ function Get-SystemReport {
         "Uptime        : $(Format-Uptime $uptime)"
         "Last Boot     : $((Get-Date).Subtract($uptime).ToString('ddd, MMM d, yyyy h:mm tt'))"
     ) -join "`r`n"
+}
+
+# --- Battery health (Windows powercfg) ---
+function Get-BatteryValue {
+    param($Value, [switch]$AllowZero)
+
+    # The XML report can omit unsupported fields. Do not treat blanks as zero.
+    if ([string]::IsNullOrWhiteSpace([string]$Value)) { return }
+    $number = [double]0
+    if (-not [double]::TryParse([string]$Value,[Globalization.NumberStyles]::Float,[Globalization.CultureInfo]::InvariantCulture,[ref]$number)) { return }
+    if ([double]::IsNaN($number) -or [double]::IsInfinity($number) -or $number -lt 0 -or $number -ge 2147483647 -or (-not $AllowZero -and $number -eq 0)) { return }
+    $number
+}
+
+function Read-PowerCfgBatteryXml {
+    param([Parameter(Mandatory)][System.Xml.XmlDocument]$Document)
+
+    # Installed batteries are read independently; historical samples are ignored.
+    $index = 0
+    foreach ($node in $Document.SelectNodes('/*[local-name()="BatteryReport"]/*[local-name()="Batteries"]/*[local-name()="Battery"]')) {
+        $index++
+        $nameNode = $node.SelectSingleNode('*[local-name()="Id" or local-name()="Name"]')
+        $designNode = $node.SelectSingleNode('*[local-name()="DesignCapacity"]')
+        $fullNode = $node.SelectSingleNode('*[local-name()="FullChargeCapacity"]')
+        $cycleNode = $node.SelectSingleNode('*[local-name()="CycleCount"]')
+        $name = if ($nameNode.InnerText) { $nameNode.InnerText } elseif ($node.GetAttribute('Id')) { $node.GetAttribute('Id') } else { "Battery $index" }
+        $design = Get-BatteryValue $designNode.InnerText
+        $full = Get-BatteryValue $fullNode.InnerText
+        $cycles = Get-BatteryValue $cycleNode.InnerText -AllowZero
+        $health = $null
+        $wear = $null
+        if ($null -ne $design -and $null -ne $full) {
+            $health = [math]::Round([math]::Min([double]100,100 * $full / $design),1)
+            $wear = [math]::Round(100 - $health,1)
+        }
+
+        [pscustomobject]@{
+            Name = $name
+            DesignCapacity = $design
+            FullChargeCapacity = $full
+            HealthPercent = $health
+            WearPercent = $wear
+            CycleCount = $cycles
+        }
+    }
+}
+
+function Get-PowerCfgBatteryInfo {
+    # The report contains local battery history. Create a unique temporary file,
+    # read only installed-battery data, and remove the report afterwards.
+    $path = Join-Path ([IO.Path]::GetTempPath()) ('Cortex-Battery-' + [guid]::NewGuid().ToString('N') + '.xml')
+    $process = $null
+    $reader = $null
+    try {
+        $exe = Join-Path ([Environment]::SystemDirectory) 'powercfg.exe'
+        $process = Start-Process -FilePath $exe -ArgumentList ('/batteryreport /xml /output "{0}"' -f $path) -WindowStyle Hidden -PassThru -ErrorAction Stop
+        if (-not $process.WaitForExit(15000)) { $process.Kill(); [void]$process.WaitForExit(2000); return }
+        if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+        if ((Get-Item -LiteralPath $path).Length -gt 32MB) { return }
+        $settings = New-Object System.Xml.XmlReaderSettings
+        $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+        $settings.XmlResolver = $null
+        $settings.MaxCharactersInDocument = 33554432
+        $reader = [System.Xml.XmlReader]::Create($path,$settings)
+        $document = New-Object System.Xml.XmlDocument
+        $document.XmlResolver = $null
+        $document.Load($reader)
+        Read-PowerCfgBatteryXml -Document $document
+    }
+    catch { return }
+    finally {
+        if ($reader) { $reader.Dispose() }
+        if ($process) { $process.Dispose() }
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue }
+    }
+}
+
+# --- Live system power status (Windows API, not WMI) ---
+function Get-SystemBatteryStatus {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $status = [System.Windows.Forms.SystemInformation]::PowerStatus
+        if ([int]$status.BatteryChargeStatus -eq 128) { return }
+        $charge = $null
+        $runtime = $null
+        if ([int]$status.BatteryChargeStatus -ne 255 -and $status.BatteryLifePercent -ge 0 -and $status.BatteryLifePercent -le 1) {
+            $charge = [math]::Round(100 * [double]$status.BatteryLifePercent,1)
+        }
+        $state = switch ([string]$status.PowerLineStatus) {
+            'Online' { if ([int]$status.BatteryChargeStatus -ne 255 -and ([int]$status.BatteryChargeStatus -band 8)) { 'Charging' } else { 'Plugged in' } }
+            'Offline' { 'On battery' }
+            default { 'Not reported' }
+        }
+        if ($state -eq 'On battery' -and $status.BatteryLifeRemaining -ge 0) {
+            $runtime = [math]::Floor($status.BatteryLifeRemaining / 60)
+        }
+        [pscustomobject]@{ ChargePercent = $charge; PowerState = $state; RuntimeMinutes = $runtime }
+    } catch { return }
+}
+
+function Get-BatteryReport {
+    $batteries = @(Get-PowerCfgBatteryInfo)
+    if (-not $batteries.Count) { return 'No installed batteries were reported by Windows, or the battery report could not be generated.' }
+
+    $lines = @(
+        'Capacity source: Windows powercfg battery report'
+        ''
+        foreach ($battery in $batteries) {
+            $design = if ($null -ne $battery.DesignCapacity) { '{0:N0} mWh' -f $battery.DesignCapacity } else { 'Not reported' }
+            $full = if ($null -ne $battery.FullChargeCapacity) { '{0:N0} mWh' -f $battery.FullChargeCapacity } else { 'Not reported' }
+            $health = if ($null -ne $battery.HealthPercent) { '{0:N1}%' -f $battery.HealthPercent } else { 'Not reported' }
+            $wear = if ($null -ne $battery.WearPercent) { '{0:N1}%' -f $battery.WearPercent } else { 'Not reported' }
+            $cycles = if ($null -ne $battery.CycleCount) { '{0:N0}' -f $battery.CycleCount } else { 'Not reported' }
+            "Battery              : $($battery.Name)"
+            "Design capacity      : $design"
+            "Full charge capacity : $full"
+            "Battery health       : $health"
+            "Battery wear         : $wear"
+            "Charge cycle count   : $cycles"
+            ''
+        }
+
+        $live = Get-SystemBatteryStatus
+        if ($live) {
+            $charge = if ($null -ne $live.ChargePercent) { '{0:N1}%' -f $live.ChargePercent } else { 'Not reported' }
+            $runtime = if ($null -ne $live.RuntimeMinutes) { '{0}h {1}m (estimated)' -f [math]::Floor($live.RuntimeMinutes / 60),[math]::Floor($live.RuntimeMinutes % 60) } else { 'Not reported / unavailable' }
+            'LIVE SYSTEM POWER STATUS (all batteries combined)'
+            "Current charge       : $charge"
+            "Power status         : $($live.PowerState)"
+            "Remaining runtime    : $runtime"
+            ''
+        }
+        'Health and wear use the capacities reported by powercfg.'
+        'Runtime is an estimate and varies with workload.'
+    )
+    $lines -join "`r`n"
 }
 
 # --- Storage ---
@@ -583,6 +741,7 @@ $Script:XamlTemplate = @'
             <TextBlock Text="  Diagnostic Tool" Foreground="%Subtle%" FontSize="12"/>
           </StackPanel>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="BtnUpdates" Style="{StaticResource WinBtn}" Width="145" Content="Check for updates" ToolTip="Check GitHub Releases for a newer version of Cortex"/>
             <Button x:Name="BtnRefresh" Style="{StaticResource WinBtn}" Content="&#x21BB;" ToolTip="Refresh"/>
             <Button x:Name="BtnMin" Style="{StaticResource WinBtn}" Content="&#x2014;"/>
             <Button x:Name="BtnClose" Style="{StaticResource WinBtn}" Content="&#x2715;"/>
@@ -677,7 +836,7 @@ $Script:XamlTemplate = @'
 '@
 
 $Script:NamedControls = @(
-    'TitleBar', 'BtnRefresh', 'BtnMin', 'BtnClose', 'LeftPanel',
+    'TitleBar', 'BtnUpdates', 'BtnRefresh', 'BtnMin', 'BtnClose', 'LeftPanel',
     'TbTarget', 'TbPort', 'TbDns',
     'RbPing', 'RbTrace', 'RbTnc', 'RbNs',
     'BtnRun', 'BtnClear', 'Out', 'TbCmd', 'BtnCmd'
@@ -691,6 +850,12 @@ function Initialize-Window {
 
     [xml]$xaml = $text
     $Script:Window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+    try {
+        $iconPath = Join-Path $Script:AppRoot 'Cortex.ico'
+        if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
+            $Script:Window.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([uri]::new($iconPath))
+        }
+    } catch { Write-Warning "Cortex icon could not be loaded: $($_.Exception.Message)" }
 
     foreach ($name in $Script:NamedControls) {
         $Script:Ui[$name] = $Script:Window.FindName($name)
@@ -884,6 +1049,7 @@ function New-PopupWindow {
     $popup.Width                 = $Width
     $popup.Height                = $Height
     $popup.Owner                 = $Script:Window
+    $popup.Icon                  = $Script:Window.Icon
     $popup.WindowStartupLocation = 'CenterOwner'
     $popup.Background            = ConvertTo-Brush $Script:Theme.Bg
     $popup.Resources.Add($scrollKey, $Script:Window.Resources[$scrollKey])   # reuse dark scrollbar style
@@ -941,6 +1107,7 @@ function New-DeviceReport {
             ) -join "`r`n"
         } }
         @{ Title = 'SYSTEM INFORMATION AND UPTIME'; Generate = { Get-SystemReport } }
+        @{ Title = 'BATTERY HEALTH'; Generate = { Get-BatteryReport } }
         @{ Title = 'STORAGE INFORMATION'; Generate = {
             foreach ($disk in Get-DiskInfo) { "$($disk.Drive) - $($disk.Summary)" }
         } }
@@ -1117,6 +1284,9 @@ function Build-EndpointCard {
     $card = New-Card 'Endpoint Information'
     Add-InfoRow $card 'Model'         $Info.Model
     Add-InfoRow $card 'Serial Number' $Info.Serial
+    Add-ActionButton $card 'Battery Health Report' $Script:Theme.Neutral {
+        Show-Report 'Battery Health Report' { Get-BatteryReport }
+    }
 }
 
 function Build-StorageCard {
@@ -1360,15 +1530,49 @@ function Register-DiagnosticEvents {
 #endregion
 
 
-#region 11. Entry point ---------------------------------------------------------------
+#region 11. Application updates ------------------------------------------------------
+
+function Register-UpdateEvents {
+    $Script:Ui.BtnUpdates.Add_Click({
+        if ($Script:Active) {
+            [void][System.Windows.MessageBox]::Show($Script:Window, 'Finish or stop the active diagnostic before checking for updates.', 'Cortex')
+            return
+        }
+        $Script:Ui.BtnUpdates.IsEnabled = $false
+        try {
+            Import-Module (Join-Path $Script:AppRoot 'Updater.psm1') -Global -Force -DisableNameChecking -ErrorAction Stop
+            $result = Show-CortexUpdater $Script:Window $Script:AppVersion
+            if ($result) {
+                $Script:PendingInstaller = $result
+                $Script:Window.Close()
+            }
+        }
+        catch { [void][System.Windows.MessageBox]::Show($Script:Window, "Unable to check for updates: $($_.Exception.Message)", 'Cortex') }
+        finally { $Script:Ui.BtnUpdates.IsEnabled = $true }
+    })
+}
+
+#endregion
+
+
+#region 12. Entry point ---------------------------------------------------------------
 
 function Start-Cortex {
+    Initialize-TaskbarIdentity     # must run before creating the WPF window
     Initialize-Window
     Build-Dashboard
     Register-DiagnosticEvents      # creates the diagnostics timer
     Register-DashboardEvents       # creates the uptime timer and Refresh handler
     Register-WindowEvents          # closing handler stops both timers, so it goes last
+    Register-UpdateEvents
     [void]$Script:Window.ShowDialog()
+    if ($Script:PendingInstaller) {
+        try {
+            [void](Test-CortexInstaller $Script:PendingInstaller.Update $Script:PendingInstaller.Path)
+            Start-Process -FilePath $Script:PendingInstaller.Path -ErrorAction Stop
+        }
+        catch { [void][System.Windows.MessageBox]::Show("Unable to open the verified installer: $($_.Exception.Message)", 'Cortex') }
+    }
 }
 
 Start-Cortex

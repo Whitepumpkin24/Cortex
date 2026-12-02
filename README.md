@@ -12,6 +12,7 @@ Cortex is a lightweight Windows endpoint diagnostic and troubleshooting toolkit 
 - Hardware and operating system details, including CPU, RAM, graphics and Windows version.
 - Live system uptime and last boot time.
 - Storage usage and Windows-reported physical drive health.
+- Battery health report using the built-in Windows powercfg battery report for design capacity, full charge capacity, wear and cycle count. Live system charge, power status and estimated runtime are retrieved through the Windows power API, where available.
 - Network adapter details, including IP addresses, MAC addresses, gateways, DNS and DHCP.
 - Proxy configuration information.
 - Built-in Ping, Traceroute, Test-NetConnection and NSLookup diagnostics.
@@ -19,6 +20,7 @@ Cortex is a lightweight Windows endpoint diagnostic and troubleshooting toolkit 
 - Quick access to Task Manager, Resource Monitor, Reliability Monitor and Programs & Features.
 - Timestamped TXT device information reports.
 - Local audit logging with automatic size-based log rotation.
+- Optional manual GitHub release checks with verified installer downloads.
 
 ## Requirements
 
@@ -30,20 +32,25 @@ No additional third-party runtime or diagnostic utility is bundled or required.
 
 ## Installation
 
-1. Download `Cortex-Setup-1.0.0.exe` from the repository's **Releases** page.
+1. Download `Cortex-Setup-1.2.2.exe` from the repository's **Releases** page.
 2. Run the installer and approve the Windows UAC prompt.
 3. Launch Cortex from the Start menu or the optional desktop shortcut.
 
-Alternatively, obtain `Cortex.ps1` and `Cortex.bat`, keep them in the same folder, and launch `Cortex.bat`. The launcher requests elevation and uses a process-specific PowerShell execution policy without permanently changing system policy. Organization-managed policies and application control may still restrict execution.
+Alternatively, obtain `Cortex.ps1`, `Cortex.bat`, `Cortex.ico` and `Updater.psm1`, keep them in the same folder, and launch `Cortex.bat`. The launcher requests elevation and uses a process-specific PowerShell execution policy without permanently changing system policy. Organization-managed policies and application control may still restrict execution.
 
 ## Usage
 
 - Use the dashboard to review endpoint information and open detailed system or adapter information.
+- Select **Battery Health Report** under Endpoint Information for battery capacity, health and current power information. Cortex generates a temporary XML report and removes it after reading the installed-battery data.
 - In **Network Diagnostics**, select a test, enter its target and any applicable optional fields, then select **Execute Test**.
 - Use **Clear Result** to clear output or stop a running test.
 - Select **Export Device Information (TXT)** to save a diagnostic snapshot to a location of your choice.
 
 Example report filename: `DESKTOP-ABC123.2026-11-30.14-30-00.txt`.
+
+## Updates
+
+Use **Check for updates** in the title bar to check the public GitHub Releases API on demand. The updater accepts newer stable releases from `Whitepumpkin24/Cortex`, validates the exact installer filename, size and GitHub SHA-256 digest, and asks before opening the installer. Unsigned installers display an additional warning. No update request is made at startup. The GitHub digest verifies the downloaded release asset, but is not a substitute for a trusted publisher signature.
 
 ## Logs and privacy
 
@@ -54,9 +61,11 @@ Drive health is the basic status reported by Windows. For detailed SMART informa
 ## Build the installer
 
 1. Install Inno Setup 6.3 or later.
-2. Keep `Cortex.ps1`, `Cortex.bat`, `Cortex.ico` and `Cortex.iss` together in the same folder.
+2. Keep `Cortex.ps1`, `Cortex.bat`, `Cortex.ico`, `Updater.psm1` and `Cortex.iss` together in the same folder.
 3. Open `Cortex.iss` in Inno Setup and compile it.
-4. Retrieve `Cortex-Setup-1.0.0.exe` from the generated `dist` folder.
+4. Retrieve `Cortex-Setup-1.2.2.exe` from the generated `dist` folder.
+
+For future releases, keep the PowerShell and installer version numbers synchronized, publish a stable GitHub release tagged `vX.Y.Z`, and attach `Cortex-Setup-X.Y.Z.exe` with that exact name.
 
 ## Project files
 
@@ -66,6 +75,7 @@ Drive health is the basic status reported by Windows. For detailed SMART informa
 | `Cortex.bat` | Application launcher |
 | `Cortex.ico` | Application and installer icon |
 | `Cortex.iss` | Inno Setup installer configuration |
+| `Updater.psm1` | Optional GitHub release updater |
 
 ## About
 

@@ -3,10 +3,11 @@
 
 ; --- Application metadata ---
 #define MyAppName "Cortex"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.2.2"
 #define MyAppPublisher "Whitepumpkin24"
 #define MyAppLauncher "Cortex.bat"
 #define MyAppIcon "Cortex.ico"
+#define MyTaskbarId "Whitepumpkin24.Cortex"
 
 ; --- Installer configuration ---
 [Setup]
@@ -43,11 +44,12 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Source: "Cortex.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyAppLauncher}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyAppIcon}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Updater.psm1"; DestDir: "{app}"; Flags: ignoreversion
 
 ; --- Start menu and desktop shortcuts ---
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppIcon}"; Comment: "Launch Cortex endpoint diagnostics"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppIcon}"; Tasks: desktopicon
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppIcon}"; AppUserModelID: "{#MyTaskbarId}"; Comment: "Launch Cortex endpoint diagnostics"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppLauncher}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppIcon}"; AppUserModelID: "{#MyTaskbarId}"; Tasks: desktopicon
 
 ; --- Optional first launch ---
 [Run]
