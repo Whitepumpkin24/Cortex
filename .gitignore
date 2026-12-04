@@ -1,0 +1,10 @@
+# Build output and local backups
+/dist/
+*.ps1.old
+*.bak
+
+# Local diagnostics and temporary files
+*.log
+/Cortex-Battery-*.xml
+/battery-schema-*.xml
+/.cortex-icon-transfer/

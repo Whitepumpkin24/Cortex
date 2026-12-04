@@ -47,7 +47,7 @@ $Script:Config = @{
     HostnamePattern = '^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$'
 }
 
-$Script:AppVersion = [version]'1.2.2'
+$Script:AppVersion = [version]'1.2.3'
 $Script:AppUserModelId = 'Whitepumpkin24.Cortex'
 $Script:AppRoot = $PSScriptRoot
 $Script:PendingInstaller = $null
@@ -158,10 +158,12 @@ public class ProcRunner {
                 ProcessStartInfo k = new ProcessStartInfo("taskkill.exe", "/PID " + P.Id + " /T /F");
                 k.CreateNoWindow = true;
                 k.UseShellExecute = false;
-                Process kp = Process.Start(k);
-                kp.WaitForExit(3000);
+                using (Process kp = Process.Start(k)) {
+                    if (kp != null) kp.WaitForExit(3000);
+                }
             }
         } catch { }
+        finally { P.Dispose(); P = null; }
     }
 
     public string Drain() {
@@ -302,14 +304,15 @@ function Get-HostInfo {
 function Get-UptimeSpan {
     # Preferred: the system uptime performance counter (what Task Manager reports).
     # Fallback:  now minus the OS boot timestamp.
+    $counter = $null
     try {
         $counter = New-Object System.Diagnostics.PerformanceCounter -ArgumentList 'System', 'System Up Time'
         [void]$counter.NextValue()                 # first read primes the counter
         $seconds = $counter.NextValue()
-        $counter.Dispose()
         if ($seconds -gt 0) { return [TimeSpan]::FromSeconds($seconds) }
     }
     catch { }
+    finally { if ($counter) { $counter.Dispose() } }
 
     $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
     (Get-Date) - $boot
@@ -328,7 +331,7 @@ function Get-SystemReport {
 
     @(
         "Device Model  : $($cs.Model)"
-        "Processor     : $($cpu.Name.Trim())"
+        "Processor     : $(([string]$cpu.Name).Trim())"
         "System Type   : $($cs.SystemType)"
         "RAM           : $($ram -join $indent)"
         "Graphics      : $($gpu -join $indent)"
@@ -477,7 +480,9 @@ function Get-BatteryReport {
 
 # --- Storage ---
 function Get-DiskInfo {
-    Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+    Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object {
+        $_.Size -gt 0 -and $null -ne $_.FreeSpace -and $_.FreeSpace -ge 0 -and $_.FreeSpace -le $_.Size
+    } | ForEach-Object {
         $used = $_.Size - $_.FreeSpace
         $pct  = [math]::Round(($used / $_.Size) * 100)
         [pscustomobject]@{
@@ -1291,7 +1296,9 @@ function Build-EndpointCard {
 
 function Build-StorageCard {
     $card = New-Card 'Storage Information'
-    foreach ($disk in Get-DiskInfo) { Add-DiskRow $card $disk }
+    $disks = @(Get-DiskInfo)
+    if (-not $disks.Count) { Add-NoteRow $card 'No valid storage data available on this system.'; return }
+    foreach ($disk in $disks) { Add-DiskRow $card $disk }
 }
 
 function Build-HealthCard {

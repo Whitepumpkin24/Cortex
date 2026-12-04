@@ -3,7 +3,7 @@
 
 ; --- Application metadata ---
 #define MyAppName "Cortex"
-#define MyAppVersion "1.2.2"
+#define MyAppVersion "1.2.3"
 #define MyAppPublisher "Whitepumpkin24"
 #define MyAppLauncher "Cortex.bat"
 #define MyAppIcon "Cortex.ico"

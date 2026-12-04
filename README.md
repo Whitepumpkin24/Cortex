@@ -32,7 +32,7 @@ No additional third-party runtime or diagnostic utility is bundled or required.
 
 ## Installation
 
-1. Download `Cortex-Setup-1.2.2.exe` from the repository's **Releases** page.
+1. Download `Cortex-Setup-1.2.3.exe` from the repository's **Releases** page.
 2. Run the installer and approve the Windows UAC prompt.
 3. Launch Cortex from the Start menu or the optional desktop shortcut.
 
@@ -52,6 +52,10 @@ Example report filename: `DESKTOP-ABC123.2026-11-30.14-30-00.txt`.
 
 Use **Check for updates** in the title bar to check the public GitHub Releases API on demand. The updater accepts newer stable releases from `Whitepumpkin24/Cortex`, validates the exact installer filename, size and GitHub SHA-256 digest, and asks before opening the installer. Unsigned installers display an additional warning. No update request is made at startup. The GitHub digest verifies the downloaded release asset, but is not a substitute for a trusted publisher signature.
 
+Installer downloads use asynchronous .NET streaming with a buffer of up to 4 MiB when the HTTP response provides a valid content length. Other responses use a size-bounded copy. The updater displays download progress, transfer speed, estimated time remaining and verification status; cancellation remains available throughout the transfer.
+
+Enable **Include pre-releases** in the update dialog to also check experimental GitHub releases. This option is unchecked by default and rechecks the selected release channel when changed. Pre-releases must use the same numeric tag and installer naming convention as stable releases (for example, tag `v1.2.4` marked as a pre-release with `Cortex-Setup-1.2.4.exe` attached).
+
 ## Logs and privacy
 
 Cortex stores execution audit logs locally in `%LOCALAPPDATA%\Cortex\cortex.log`. The active log rotates at 5 MB and retains up to three archived logs. Reports and logs may contain usernames, hostnames, serial numbers, network addresses and command information. Review them before sharing publicly; custom commands run with the application's current permissions.
@@ -63,7 +67,7 @@ Drive health is the basic status reported by Windows. For detailed SMART informa
 1. Install Inno Setup 6.3 or later.
 2. Keep `Cortex.ps1`, `Cortex.bat`, `Cortex.ico`, `Updater.psm1` and `Cortex.iss` together in the same folder.
 3. Open `Cortex.iss` in Inno Setup and compile it.
-4. Retrieve `Cortex-Setup-1.2.2.exe` from the generated `dist` folder.
+4. Retrieve `Cortex-Setup-1.2.3.exe` from the generated `dist` folder.
 
 For future releases, keep the PowerShell and installer version numbers synchronized, publish a stable GitHub release tagged `vX.Y.Z`, and attach `Cortex-Setup-X.Y.Z.exe` with that exact name.
 
